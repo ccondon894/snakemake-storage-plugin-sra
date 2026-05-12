@@ -1,0 +1,39 @@
+[project]
+name = "snakemake-storage-plugin-sra"
+version = "0.0.1"
+requires-python = ">=3.11,<4.0"
+dependencies = [ "snakemake-interface-storage-plugins>=4.1.0",]
+
+[build-system]
+requires = [ "hatchling",]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [ "ruff", "coverage", "pytest", "twine", "build", "pytest-cov>=7.1.0,<8", "snakemake>=9.20.0,<10",]
+
+[project.urls]
+Repository = "https://github.com/your/plugin"
+Documentation = "https://snakemake.github.io/snakemake-plugin-catalog/plugins/storage/sra.html"
+
+[tool.pixi.workspace]
+channels = [ "conda-forge", "bioconda"]
+platforms = [ "osx-arm64",]
+
+[tool.pixi.tasks]
+
+[tool.pixi.pypi-dependencies.snakemake-storage-plugin-sra]
+path = "."
+editable = true
+
+[tool.pixi.environments.dev]
+features = [ "dev",]
+
+[tool.pixi.feature.dev.tasks]
+lint = "ruff check"
+format = "ruff format"
+test = "pytest --cov=snakemake-storage-plugin-sra --cov-report=xml:coverage-report/coverage.xml --cov-report=term-missing tests/tests.py"
+build = "python -m build"
+check-build = { cmd = "python -m twine check dist/*", depends-on = ["build"] }
+
+[tool.pixi.feature.dev.dependencies]
+sra-tools = ">=3.4.1,<4"
