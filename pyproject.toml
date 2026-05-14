@@ -32,8 +32,13 @@ features = [ "dev",]
 lint = "ruff check"
 format = "ruff format"
 test = "pytest --cov=snakemake-storage-plugin-sra --cov-report=xml:coverage-report/coverage.xml --cov-report=term-missing tests/tests.py"
+test-fast = "pytest -m 'not integration' tests/tests.py"
+test-integration = "pytest -m integration tests/tests.py"
 build = "python -m build"
 check-build = { cmd = "python -m twine check dist/*", depends-on = ["build"] }
 
 [tool.pixi.feature.dev.dependencies]
 sra-tools = ">=3.4.1,<4"
+
+[tool.pytest.ini_options]
+markers = ["integration: marks tests that hit external services",]

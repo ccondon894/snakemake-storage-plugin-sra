@@ -19,12 +19,14 @@ from snakemake_interface_common.exceptions import WorkflowError  # noqa
 import re
 import subprocess
 import urllib.request
+import urllib.parse
 import urllib.error
 import xml.etree.ElementTree as ET
+import json
 from datetime import datetime
 
 
-_SRA_PATTERN = re.compile(r"^[SED]RR\d{6,}$")
+_VALID_QUERY_PATTERN = re.compile(r"^(?:[SED]R[RP]\d{6,}|PRJ(?:NA|EB|DB)\d+)$")
 
 # Required:
 # Implementation of your storage provider
@@ -72,9 +74,6 @@ class StorageProvider(StorageProviderBase):
     @classmethod
     def is_valid_query(cls, query: str) -> StorageQueryValidationResult:
         """Return whether the given query is valid for this storage provider."""
-        # Ensure that also queries containing wildcards (e.g. {sample}) are accepted
-        # and considered valid. The wildcards will be resolved before the storage
-        # object is actually used.
         # Considering the following scenarios:
         # 1. sra://SRR12345678 → valid (bare accession)
         # 2. sra://SRP000001/{sample} → valid (BioProject with wildcard)
@@ -85,7 +84,8 @@ class StorageProvider(StorageProviderBase):
         prefix = accession.split("{")[0].rstrip("/")
         if not prefix:
             return StorageQueryValidationResult(query, True)
-        return StorageQueryValidationResult(query, bool(_SRA_PATTERN.match(prefix)))
+
+        return StorageQueryValidationResult(query, bool(_VALID_QUERY_PATTERN.match(prefix)))
 
     # If required, overwrite the method postprocess_query from StorageProviderBase
     # in order to e.g. normalize the query or add information from the settings to it.
@@ -116,7 +116,13 @@ class StorageObject(StorageObjectRead, StorageObjectGlob):
         # This is optional and can be removed if not needed.
         # Alternatively, you can e.g. prepare a connection to your storage backend here.
         # and set additional attributes.
-        self.accession = self.query.removeprefix("sra://")
+        full_accession = self.query.removeprefix("sra://")
+        parts = full_accession.split("/", 1)
+        if len(parts) == 1:
+            self.project = None
+            self.accession = parts[0]
+        else:
+            self.project, self.accession = parts
 
 
     @retry_decorator
@@ -266,8 +272,77 @@ class StorageObject(StorageObjectRead, StorageObjectGlob):
     @retry_decorator
     def list_candidate_matches(self) -> Iterable[str]:
         """Return a list of candidate matches in the storage for the query."""
-        # This is used by glob_wildcards() to find matches for wildcards in the query.
-        # The method has to return concretized queries without any remaining wildcards.
-        # Use snakemake_executor_plugins.io.get_constant_prefix(self.query) to get the
-        # prefix of the query before the first wildcard.
-        return []
+        # 1. Parse self.query to extract project accession
+        # 2. Hit NCBI to enumerate runs under the project
+        # 3. For each run accession format a query matching the original template shape and return it
+        try:
+            if self.project is None:
+                return []
+            
+            if self.project.startswith(("SR", "ER", "DR")):
+                term = urllib.parse.quote(f"{self.project}[Study]")
+                esearch_url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=sra&term={term}&retmax=10000" # might need to handle batching here later
+                with urllib.request.urlopen(esearch_url) as response:
+                    # parse to get UIDs
+                    # Then esummary IDs to get SRR run accessions from each summary
+                    tree = ET.parse(response)
+                uids = [id_elem.text for id_elem in tree.findall("IdList/Id")]
+    
+    
+            elif self.project.startswith("PRJ"):
+                term = urllib.parse.quote(f"{self.project}[Project Accession]")
+                esearch_url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=bioproject&term={term}&retmax=10000"
+                with urllib.request.urlopen(esearch_url) as response:
+                    tree = ET.parse(response)
+            
+                bioproject_uid = [id_elem.text for id_elem in tree.findall("IdList/Id")] # should be only a single Bioproject ID
+                if not bioproject_uid:
+                    return []
+                    
+                bioproject_uid = bioproject_uid[0]
+                elink_url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/elink.fcgi?dbfrom=bioproject&db=sra&id={bioproject_uid}"
+                with urllib.request.urlopen(elink_url) as response:
+                    tree = ET.parse(response)
+                uids = [id_elem.text for id_elem in tree.findall(".//LinkSetDb/Link/Id")]
+    
+            else:
+                return []
+            
+            if not uids:
+                return [] # or handle error appropriately?
+            accessions = []
+            for start in range(0, len(uids), 100): # batch uids in sizes of 100 to not overload esummary
+                batch = uids[start:start+100]
+                data = urllib.parse.urlencode(
+                    {
+                        "db": "sra", 
+                        "id": ",".join(batch),
+                        "retmode": "json"
+                    }
+                ).encode()
+                req = urllib.request.Request(
+                    "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi", 
+                    data=data,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"}
+                )
+                with urllib.request.urlopen(req) as response:
+                    summary = json.load(response)
+    
+                
+                for uid in summary["result"]["uids"]:
+                    runs_xml = summary["result"][uid].get("runs")
+                    root = ET.fromstring(f"<Runs>{runs_xml}</Runs>")
+                    for run in root.findall("Run"):
+                        accessions.append(run.get("acc"))
+                
+            return [f"sra://{self.project}/{acc}" for acc in accessions]
+
+        except (urllib.error.URLError, ET.ParseError, json.JSONDecodeError, KeyError) as e:
+            raise WorkflowError(f"Failed to enumerate runs for {self.project}: {e}")
+        
+                
+            
+            
+               
+               
+            

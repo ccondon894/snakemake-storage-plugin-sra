@@ -1,4 +1,9 @@
+import logging
+import re
 from typing import Optional, Type
+
+import pytest
+
 from snakemake_interface_storage_plugins.tests import TestStorageBase
 from snakemake_interface_storage_plugins.storage_provider import StorageProviderBase
 from snakemake_interface_storage_plugins.settings import StorageProviderSettingsBase
@@ -36,3 +41,53 @@ class TestStorage(TestStorageBase):
     def get_storage_provider_settings(self) -> Optional[StorageProviderSettingsBase]:
         # instantiate StorageProviderSettings of this plugin as appropriate
         ...
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("sra://SRR390728", True),
+        ("sra://ERR000001", True),
+        ("sra://SRP000001/{sample}", True),
+        ("sra://PRJNA750331/{sample}", True),
+        ("sra://PRJEB12345/{sample}", True),
+        ("sra://{accession}", True),
+        ("sra://FOO", False),
+        ("sra://PRJXX12345", False),
+        ("sra://SRR", False),
+    ],
+)
+def test_query_validation(query, expected):
+    assert bool(StorageProvider.is_valid_query(query)) == expected
+
+
+def _make_provider(tmp_path):
+    return StorageProvider(
+        logger=logging.getLogger(__name__),
+        local_prefix=tmp_path / "local_prefix",
+        settings=None,
+    )
+
+
+@pytest.mark.integration
+def test_list_candidate_matches_study(tmp_path):
+    provider = _make_provider(tmp_path)
+    query = "sra://SRP000001/{sample}"
+    obj = provider.object(query)
+    matches = list(obj.list_candidate_matches())
+
+    assert len(matches) > 0
+    assert all(m.startswith("sra://SRP000001/") for m in matches)
+    assert all(re.match(r"^sra://SRP000001/[SED]RR\d+$", m) for m in matches)
+
+
+@pytest.mark.integration
+def test_list_candidate_matches_bioproject(tmp_path):
+    provider = _make_provider(tmp_path)
+    query = "sra://PRJNA750331/{sample}"
+    obj = provider.object(query)
+    matches = list(obj.list_candidate_matches())
+
+    assert len(matches) > 0
+    assert all(m.startswith("sra://PRJNA750331/") for m in matches)
+    assert all(re.match(r"^sra://PRJNA750331/[SED]RR\d+$", m) for m in matches)

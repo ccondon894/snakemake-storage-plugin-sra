@@ -1596,7 +1596,7 @@ packages:
 - pypi: ./
   name: snakemake-storage-plugin-sra
   version: 0.0.1
-  sha256: 7f07373e628400f7e924417e398b5f13558273dd3ea97c0824aee66c9fb2475b
+  sha256: c5111cef387d2610afb9abd6333dc32e665cdd3ac03dcb09a30de16d02d79cca
   requires_dist:
   - snakemake-interface-storage-plugins>=4.1.0
   requires_python: '>=3.11,<4.0'
