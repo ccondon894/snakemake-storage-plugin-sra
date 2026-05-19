@@ -1,8 +1,14 @@
 [project]
 name = "snakemake-storage-plugin-sra"
 version = "0.0.1"
+description = "A Snakemake storage plugin for retrieving NCBI SRA accessions"
 requires-python = ">=3.11,<4.0"
 dependencies = [ "snakemake-interface-storage-plugins>=4.1.0",]
+license = "MIT"
+authors =[ 
+   { name = "Christopher Condon", email = "cccondon894@gmail.com" },
+]
+readme = "README.md"
 
 [build-system]
 requires = [ "hatchling",]
@@ -12,7 +18,7 @@ build-backend = "hatchling.build"
 dev = [ "ruff", "coverage", "pytest", "twine", "build", "pytest-cov>=7.1.0,<8", "snakemake>=9.20.0,<10",]
 
 [project.urls]
-Repository = "https://github.com/your/plugin"
+Repository = "https://github.com/ccondon894/snakemake-storage-plugin-sra"
 Documentation = "https://snakemake.github.io/snakemake-plugin-catalog/plugins/storage/sra.html"
 
 [tool.pixi.workspace]
@@ -31,7 +37,7 @@ features = [ "dev",]
 [tool.pixi.feature.dev.tasks]
 lint = "ruff check"
 format = "ruff format"
-test = "pytest --cov=snakemake-storage-plugin-sra --cov-report=xml:coverage-report/coverage.xml --cov-report=term-missing tests/tests.py"
+test = "pytest --cov=snakemake_storage_plugin_sra --cov-report=xml:coverage-report/coverage.xml --cov-report=term-missing tests/tests.py"
 test-fast = "pytest -m 'not integration' tests/tests.py"
 test-integration = "pytest -m integration tests/tests.py"
 build = "python -m build"

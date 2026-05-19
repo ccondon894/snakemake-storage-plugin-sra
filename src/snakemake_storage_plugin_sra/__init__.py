@@ -80,12 +80,20 @@ class StorageProvider(StorageProviderBase):
         # 3. sra://{accession} → valid (fully wildcarded)
         # 4. sra://FOO → invalid (doesn't match SRA ID pattern)
         # 5. sra:// → invalid (empty) 
+        if not query.startswith("sra://"):
+                return StorageQueryValidationResult(query, False, "query must start with sra://")
+                
         accession = query.removeprefix("sra://") 
-        prefix = accession.split("{")[0].rstrip("/")
-        if not prefix:
-            return StorageQueryValidationResult(query, True)
+        if accession == "":
+            return StorageQueryValidationResult(query, False, "empty SRA accession")
 
-        return StorageQueryValidationResult(query, bool(_VALID_QUERY_PATTERN.match(prefix)))
+        if accession.startswith("{"):
+            return StorageQueryValidationResult(query, True)
+            
+        prefix = accession.split("{")[0].rstrip("/")
+        match = bool(_VALID_QUERY_PATTERN.match(prefix))
+        return StorageQueryValidationResult(query, match, 
+            None if match else "invalid SRA accession prefix")
 
     # If required, overwrite the method postprocess_query from StorageProviderBase
     # in order to e.g. normalize the query or add information from the settings to it.
@@ -124,6 +132,19 @@ class StorageObject(StorageObjectRead, StorageObjectGlob):
         else:
             self.project, self.accession = parts
 
+    def _fetch_run_summary(self):
+        """Helper function for inventory(), mtime() and size() functions.
+        Retrieves the run information using NCBI eutils. 
+        """
+        url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=sra&id={self.accession}"
+        with urllib.request.urlopen(url) as response:
+            tree = ET.parse(response)
+
+        return tree.find(".//DocumentSummary/Item[@Name='Run']")
+
+    def _get_run_field_text(self, run, name: str):
+        item = run.find(f"Item[@Name='{name}']")
+        return None if item is None else item.text
 
     @retry_decorator
     async def inventory(self, cache: IOCacheStorageInterface):
@@ -141,19 +162,20 @@ class StorageObject(StorageObjectRead, StorageObjectGlob):
         if name in cache.exists_in_storage:
             return
 
-        url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=sra&id={self.accession}"
-        with urllib.request.urlopen(url) as response:
-            tree = ET.parse(response)
-            run = tree.find(".//DocumentSummary/Item[@Name='Run']")
-            if run is None:
-                cache.exists_in_storage[name] = False
-                return
-                
-            mtime_str = run.find("Item[@Name='last_modified']").text
-            total_size = int(run.find("Item[@Name='total_size']").text)
-            cache.exists_in_storage[name] = True  # ESummary returns data → exists
+        run = self._fetch_run_summary()
+        if run is None:
+            cache.exists_in_storage[name] = False
+            return
+
+        mtime_str = self._get_run_field_text(run, 'last_modified')
+        size_str = self._get_run_field_text(run, 'total_size')
+        cache.exists_in_storage[name] = True  # ESummary returns data → exists
+
+        if mtime_str is not None:
             cache.mtime[name] = Mtime(storage=datetime.strptime(mtime_str, "%Y-%m-%d").timestamp())
-            cache.size[name] = total_size
+
+        if size_str is not None:
+            cache.size[name] = int(size_str)
             
 
     def get_inventory_parent(self) -> Optional[str]:
@@ -189,18 +211,14 @@ class StorageObject(StorageObjectRead, StorageObjectGlob):
     @retry_decorator
     def mtime(self) -> float:
         # return the modification time
-        url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=sra&id={self.accession}"
         try:
-            with urllib.request.urlopen(url) as response:
-                tree = ET.parse(response)
-                root = tree.getroot()
-                # Navigate from DocumentSummarySet > DocumentSummary > Run
-                run = root.find(".//DocumentSummary/Item[@Name='Run']")
-                if run is None:
-                    return 0
-                mtime_str = run.find("Item[@Name='last_modified']").text
-                dt = datetime.strptime(mtime_str, "%Y-%m-%d")
-                return dt.timestamp()
+            run = self._fetch_run_summary()
+            if run is None:
+                return 0
+            mtime_str = self._get_run_field_text(run, 'last_modified')
+            if mtime_str is None:
+                return 0
+            return datetime.strptime(mtime_str, "%Y-%m-%d").timestamp()
         
         except (urllib.error.URLError, ET.ParseError) as e:
             raise WorkflowError(f"Failed to retrieve mtime of {self.accession}: {e}")
@@ -209,17 +227,14 @@ class StorageObject(StorageObjectRead, StorageObjectGlob):
     @retry_decorator
     def size(self) -> int:
         # return the size in bytes
-        url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=sra&id={self.accession}"
         try:
-            with urllib.request.urlopen(url) as response:
-                tree = ET.parse(response)
-                root = tree.getroot()
-                # Navigate from DocumentSummarySet > DocumentSummary > Run
-                run = root.find(".//DocumentSummary/Item[@Name='Run']")
-                if run is None:
-                    return 0
-                size = int(run.find("Item[@Name='total_size']").text)
-                return size
+            run = self._fetch_run_summary()
+            if run is None:
+                return 0
+            size = self._get_run_field_text(run, 'total_size')
+            if size is None:
+                return 0
+            return int(size)
                 
         except (urllib.error.URLError, ET.ParseError) as e:
             raise WorkflowError(f"Failed to retrieve size of {self.accession}: {e}")
@@ -233,7 +248,16 @@ class StorageObject(StorageObjectRead, StorageObjectGlob):
         # below), this should return 0 if the object is not downloaded but e.g.
         # mounted upon retrieval.
         # If this method is not overwritten here, it defaults to self.size().
-        ...
+        path = self.local_path()
+        if not path.exists():
+            return self.size()
+        if path.is_file():
+            return path.stat().st_size
+        total = 0
+        for p in path.rglob("*"):
+            if p.is_file():
+                total += p.stat().st_size
+        return total
 
     @retry_decorator
     def retrieve_object(self):

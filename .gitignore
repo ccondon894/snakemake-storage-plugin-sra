@@ -2,4 +2,5 @@
 .pixi/*
 !.pixi/config.toml
 IDEAS.md
+notes.md
 __pycache__
